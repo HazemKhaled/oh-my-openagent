@@ -46,10 +46,13 @@ export async function loadOmowright(env = process.env, host = kernelHost()) {
     )
   }
   const raw = await import(pathToFileURL(entry).href)
+  if (process.platform === "darwin" && !raw.connectPipe?.supportsManagedProfile) {
+    throw new Error("Update the staged omowright runtime for managed Chromium")
+  }
   const omowright = guardOmowright(raw, { env, host })
   return {
     entry,
     omowright,
-    withManagedChromium: (browserPath, run) => withManagedChromium(omowright.connectPipe, process.platform, browserPath, run),
+    withManagedChromium: (browserPath, run) => withManagedChromium(omowright.connectPipe, browserPath, run),
   }
 }

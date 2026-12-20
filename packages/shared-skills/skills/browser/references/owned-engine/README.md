@@ -25,9 +25,10 @@ await withManagedChromium(binary, async (browser) => {
 process reaped on `close()`. `connect("http://127.0.0.1:<port>")` attaches to the DevTools endpoint
 of a browser something else launched; attaches to the same browser in one process share one
 connection, and `close()` releases only your handle (the last release disconnects).
-`connectCloakProfile({ profileDir })` launches CloakBrowser with a pinned
-fingerprint seed — the stealth path for WAF and bot-scored targets, where the attached engine's
-console capture would be a signal.
+On macOS all owned Chromium launches, including direct `connectPipe`, named launches and app browsers,
+use a fresh private profile. Do not pass `--user-data-dir`, `--profile-directory`, `profileDir`,
+`userDataDir` or `profileName`. Call `close()` when finished. `connectCloakProfile()` also uses a disposable
+profile on macOS; unset `CLOAK_PROFILE_DIR`. Outside macOS it can still take a pinned `profileDir`.
 
 ## When it is the right engine
 

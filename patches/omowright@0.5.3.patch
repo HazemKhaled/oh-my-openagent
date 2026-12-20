@@ -1,0 +1,209 @@
+diff --git a/dist/index.js b/dist/index.js
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -32782,4 +32782,45 @@
+ // src/browser-process.ts
+ var TERM_GRACE_MS = 5000;
++import { mkdtempSync as privateTemp, chmodSync as privateMode } from "node:fs";
++import { tmpdir as privateRoot } from "node:os";
++function checkOwnedArgs(args, options) {
++  if (options.profileDir !== undefined || options.userDataDir !== undefined || options.profileName !== undefined || options.spawnOptions?.shell ||
++      args.some(arg => typeof arg !== "string" || /^(?:--$|--?(?:user-data-dir|profile-directory|use-mock-keychain|import-from-file)(?:=|\s|$))/i.test(arg.trim())))
++    throw new TypeError("Managed Chromium owns its disposable profile and keychain switches");
++}
++function privateLaunch(args, options) {
++  checkOwnedArgs(args, options);
++  const profile = privateTemp(path5.join(privateRoot(), "omowright-"));
++  const dispose = () => rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
++  try {
++    if (process.platform !== "win32") privateMode(profile, 0o700);
++    const dir = path5.join(profile, "Default");
++    mkdirSync(dir, { mode: 0o700 });
++    writeFileSync(path5.join(dir, "Preferences"), JSON.stringify({
++      credentials_enable_service: false,
++      profile: { password_manager_enabled: false },
++      autofill: { profile_enabled: false, credit_card_enabled: false }
++    }), { mode: 0o600, flag: "wx" });
++    if (options.blockExternalApps) blockExternalApps(profile);
++    const browserArgs = [`--user-data-dir=${profile}`, "--no-first-run", ...args.filter(arg => arg !== "--no-first-run")];
++    if (process.platform === "darwin") browserArgs.push("--use-mock-keychain");
++    return { profile, browserArgs, dispose };
++  } catch (error) {
++    dispose();
++    throw error;
++  }
++}
++function spawnOwned(launch, start) {
++  if (!launch) return start();
++  try {
++    const child = start();
++    if (child.pid === undefined) launch.dispose();
++    else child.once("exit", launch.dispose);
++    return child;
++  } catch (error) {
++    launch.dispose();
++    throw error;
++  }
++}
+ var PID_FILE_NAME = "omowright-browser.pid";
+ var REAP_POLL_MS = 50;
+@@ -32830,4 +32871,5 @@
+     return;
+   const [start, ownerStart] = await Promise.all([processStartTime(pid), ownProcessStartTime()]);
++  if (!isPidAlive(pid)) return;
+   mkdirSync(profileDir, { recursive: true });
+   const record = { pid, start, profileDir, owner: { pid: process.pid, start: ownerStart } };
+@@ -32980,4 +33022,6 @@
+   #browserPath;
+   #browserArgs;
++  #privateProfile;
++  #blockApps;
+   #spawnOptions;
+   #stdioTail = "";
+@@ -32996,6 +33040,10 @@
+     logId,
+     dialogPolicy,
+-    link
++    link,
++    managedProfile, profileDir, userDataDir, profileName, blockApps
+   }) {
++    this.#blockApps = blockApps;
++    this.#privateProfile = process.platform === "darwin" || managedProfile === true;
++    if (this.#privateProfile && !link) checkOwnedArgs(browserArgs, { spawnOptions, profileDir, userDataDir, profileName });
+     if (!browserPath && !link)
+       throw new TypeError("PipeCdpClient requires browserPath");
+@@ -33033,12 +33081,15 @@
+       return this.#connectLink(this.#link);
+     const stdio = ["ignore", "pipe", "pipe", "pipe", "pipe"];
+-    const profileDir = profileDirFromArgs(this.#browserArgs);
+-    await reapOrphanedBrowser(profileDir);
+-    const child = spawn3(this.#browserPath, [...this.#browserArgs, "--remote-debugging-pipe"], {
++    const ownedLaunch = this.#privateProfile ? privateLaunch([...this.#browserArgs], { spawnOptions: this.#spawnOptions, blockExternalApps: this.#blockApps }) : null;
++    const args = ownedLaunch?.browserArgs ?? this.#browserArgs;
++    const profileDir = profileDirFromArgs(args);
++    if (!ownedLaunch) await reapOrphanedBrowser(profileDir);
++    const child = spawnOwned(ownedLaunch, () => spawn3(this.#browserPath, [...args, "--remote-debugging-pipe"], {
+       detached: browserSpawnDetached,
+       ...this.#spawnOptions,
+       stdio
+-    });
++    }));
+     this.#child = child;
++    this.managedStorageRoot = ownedLaunch?.profile;
+     const spawnFailed = new Promise((resolve) => child.once("error", resolve));
+     if (child.pid === undefined) {
+@@ -33441,4 +33492,5 @@
+ }
+ async function connectPipe({
++  managedProfile, profileDir, userDataDir, profileName, blockApps,
+   browserPath,
+   browserArgs = [],
+@@ -33451,4 +33503,5 @@
+ } = {}) {
+   const client = new PipeCdpClient({
++    managedProfile, profileDir, userDataDir, profileName, blockApps,
+     browserPath,
+     browserArgs,
+@@ -33460,9 +33513,15 @@
+   });
+   await client.ensureConnected();
+-  const connection = new BrowserConnection(client, { storageRoot });
+-  await connection.initialize();
++  const connection = new BrowserConnection(client, { storageRoot: client.managedStorageRoot ?? storageRoot });
++  try {
++    await connection.initialize();
++  } catch (error) {
++    await connection.close();
++    throw error;
++  }
+   connection.browserProcess = client.childProcess;
+   return connection;
+ }
++connectPipe.supportsManagedProfile = true;
+ // src/instances.ts
+ import { spawn as spawn4 } from "node:child_process";
+@@ -33952,12 +34011,14 @@
+     throw new TypeError(`connectNamed("${name}") requires browserPath when no healthy instance is registered`);
+   }
+-  const browserArgs = [...options.browserArgs ?? []];
+-  const profileDir = options.profileDir ? path8.resolve(options.profileDir) : profileDirFromArgs(browserArgs);
+-  const previousActivePort = await snapshotActivePort(profileDir);
+-  const child = spawn4(options.browserPath, [...browserArgs, "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0"], {
++  const supplied = [...options.browserArgs ?? []];
++  const launch = process.platform === "darwin" ? privateLaunch(supplied, options) : null;
++  const browserArgs = launch?.browserArgs ?? supplied;
++  const profileDir = launch?.profile ?? (options.profileDir ? path8.resolve(options.profileDir) : profileDirFromArgs(browserArgs));
++  const previousActivePort = launch ? null : await snapshotActivePort(profileDir);
++  const child = spawnOwned(launch, () => spawn4(options.browserPath, [...browserArgs, "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0"], {
+     ...process.platform === "win32" ? { detached: true } : {},
+     ...options.spawnOptions,
+     stdio: ["ignore", "ignore", "pipe"]
+-  });
++  }));
+   let connection;
+   try {
+@@ -34021,4 +34082,5 @@
+ }
+ async function connectNamed(name, options = {}) {
++  if (process.platform === "darwin") checkOwnedArgs(options.browserArgs ?? [], options);
+   const normalizedName = normalizeName(name);
+   const paths = registryPaths(options.registryRoot, normalizedName);
+@@ -34707,5 +34769,5 @@
+ async function connectCloakProfile({
+   browserPath = process.env["CLOAKBROWSER_BIN"] ?? findCloakBrowserPath(),
+-  profileDir = process.env["CLOAK_PROFILE_DIR"] ?? DEFAULT_PROFILE_DIR,
++  profileDir = process.env["CLOAK_PROFILE_DIR"],
+   fingerprintSeed = process.env["CLOAK_FINGERPRINT_SEED"],
+   browserArgs = [],
+@@ -34714,4 +34776,11 @@
+   ...options
+ } = {}) {
++  if (process.platform === "darwin") {
++    checkOwnedArgs(browserArgs, { ...options, profileDir });
++    const seed = fingerprintSeed ?? randomInt(MIN_FINGERPRINT_SEED, MAX_FINGERPRINT_SEED + 1);
++    const args = buildCloakBrowserArgs({ fingerprintSeed: seed, extraArgs: browserArgs }).filter(arg => !arg.startsWith("--user-data-dir="));
++    const launch = { ...options, browserPath, browserArgs: args };
++    return name === undefined ? connectPipe(launch) : connectNamed(name, launch);
++  }
+   const profile = await resolveCloakProfile({ profileDir, fingerprintSeed });
+   const resolvedBrowserArgs = buildCloakBrowserArgs({
+@@ -37770,5 +37839,19 @@
+   ];
+ }
+-async function prepareAppBrowser(options) {
++async function prepareAppBrowser(options, host = false) {
++  if (process.platform === "darwin") {
++    const browserPath = browserPathOf(options);
++    if (!browserPath) throw new NoBrowserError(NO_BROWSER);
++    const args = appBrowserArgs("", { ...options, platform: "darwin" }).slice(1);
++    checkOwnedArgs(args, options);
++    const launch = host ? privateLaunch(args, options) : null;
++    try {
++      if (launch && options.blockExternalApps !== false) blockExternalApps(launch.profile);
++      return { profile: launch?.profile, browserPath, display: NO_DISPLAY, args: launch?.browserArgs ?? args, env: options.env ?? process.env, release: async () => launch?.dispose() };
++    } catch (error) {
++      launch?.dispose();
++      throw error;
++    }
++  }
+   const env = options.env ?? process.env;
+   const platform = options.platform ?? process.platform;
+@@ -37822,4 +37905,5 @@
+       browserPath: prepared.browserPath,
+       browserArgs: prepared.args,
++      blockApps: options.blockExternalApps !== false,
+       spawnOptions: { env: { ...prepared.env, ...display.env } },
+       storageRoot: prepared.profile
+@@ -37834,5 +37918,5 @@
+ var HOST_CLOSE_ID = 2147483000;
+ async function hostAppBrowser(options) {
+-  const prepared = await prepareAppBrowser(options);
++  const prepared = await prepareAppBrowser(options, true);
+   try {
+     await reapOrphanedBrowser(prepared.profile);
+@@ -37848,4 +37932,5 @@
+     const exited = new Promise((resolve) => child.once("exit", () => resolve()));
+     exited.then(() => removeBrowserPidFile(prepared.profile, pid));
++    if (process.platform === "darwin") exited.then(prepared.release);
+     const writeStream = child.stdio[3];
+     const readStream = child.stdio[4];
