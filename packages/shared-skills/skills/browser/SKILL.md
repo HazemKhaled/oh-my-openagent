@@ -73,8 +73,8 @@ It closes the browser and deletes the private profile even on failure. Use only 
 credentials, never a personal profile. Do not use this for a persistent session or to replace an attached browser.
 
 ```js
-// Use a trusted provisioned Chromium executable when supplied, otherwise detect an installed binary.
-const binary = omowright.detectBrowsers().find((b) => b.installed)?.binary
+// Set globalThis.managedChromiumPath to the verified executable supplied by the host, if provided.
+const binary = globalThis.managedChromiumPath ?? omowright.detectBrowsers().find((b) => b.installed)?.binary
 await withManagedChromium(binary, async (browser) => {
   const page = await browser.newTab("http://localhost:3000/")
   await omowright.emulate(page, "iphone-14")                    // iphone-14 | pixel-7 | ipad-air | desktop-1440

@@ -11,8 +11,8 @@ credentials, never a personal profile. Do not use this for a persistent session 
 ```js
 const { loadOmowright } = await import("<skill-root>/scripts/omowright.mjs")
 const { omowright, withManagedChromium } = await loadOmowright()
-// Use a trusted provisioned Chromium executable when supplied, otherwise detect an installed binary.
-const binary = omowright.detectBrowsers().find((b) => b.installed)?.binary
+// Set globalThis.managedChromiumPath to the verified executable supplied by the host, if provided.
+const binary = globalThis.managedChromiumPath ?? omowright.detectBrowsers().find((b) => b.installed)?.binary
 await withManagedChromium(binary, async (browser) => {
   const page = await browser.newTab("https://example.com/")
   const tree = omowright.compactSnapshot(await page.snapshot())   // ALWAYS compact before a model reads it
