@@ -3,26 +3,22 @@
 A browser **your code launches and owns**, driven over CDP by omowright with its own profile. The
 opposite of the attached engine: no user logins, full control.
 
+For an unattended task on a fresh profile, pass the trusted managed executable's absolute path to
+`withManagedChromium` instead of constructing pipe arguments. Keep the whole flow inside the callback.
+It closes the browser and deletes the private profile even on failure. Use only the host's approved vault for
+credentials, never a personal profile. Do not use this for a persistent session or to replace an attached browser.
+
 ```js
 const { loadOmowright } = await import("<skill-root>/scripts/omowright.mjs")
-const { omowright } = await loadOmowright()
-const { mkdtempSync, rmSync } = await import("node:fs"), { tmpdir } = await import("node:os"), { join } = await import("node:path")
-const profile = mkdtempSync(join(tmpdir(), "omowright-"))
-const browser = await omowright.connectPipe({
-  browserPath: omowright.detectBrowsers().find((b) => b.installed)?.binary,   // or omowright.findCloakBrowserPath(); never a guessed path
-  browserArgs: ["--headless", "--no-first-run", `--user-data-dir=${profile}`],
-  storageRoot: profile,
-  dialogPolicy: { accept: true },
-})
-try {
+const { omowright, withManagedChromium } = await loadOmowright()
+// Use a trusted provisioned Chromium executable when supplied, otherwise detect an installed binary.
+const binary = omowright.detectBrowsers().find((b) => b.installed)?.binary
+await withManagedChromium(binary, async (browser) => {
   const page = await browser.newTab("https://example.com/")
   const tree = omowright.compactSnapshot(await page.snapshot())   // ALWAYS compact before a model reads it
   await page.locator("e3").click()                                 // refs come straight from the snapshot
   await Bun.write("shot.png", await page.screenshot())
-} finally {
-  await browser.close()
-  rmSync(profile, { recursive: true, force: true })                // paired: a leftover profile is a logged-in browser nobody watches
-}
+})
 ```
 
 `connectPipe` launches over `--remote-debugging-pipe`: no listening port, stdio drained, the

@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import { withManagedChromium } from "./managed-chromium.mjs"
 import { guardOmowright } from "./browser-engine-guard.mjs"
 
 export { BuiltinBrowserUnavailableError, guardOmowright } from "./browser-engine-guard.mjs"
@@ -45,5 +46,10 @@ export async function loadOmowright(env = process.env, host = kernelHost()) {
     )
   }
   const raw = await import(pathToFileURL(entry).href)
-  return { entry, omowright: guardOmowright(raw, { env, host }) }
+  const omowright = guardOmowright(raw, { env, host })
+  return {
+    entry,
+    omowright,
+    withManagedChromium: (browserPath, run) => withManagedChromium(omowright.connectPipe, process.platform, browserPath, run),
+  }
 }
