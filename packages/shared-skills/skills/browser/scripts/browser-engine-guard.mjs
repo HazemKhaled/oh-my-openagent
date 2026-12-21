@@ -9,6 +9,33 @@ const BUILTIN_UNAVAILABLE = {
   invalid_grant: "the app answered the request for its built-in browser with something unusable",
 }
 
+const CHROMIUM_FAMILY = /(?:chrom(?:e|ium)|edge|brave|vivaldi|arc|opera)/i
+
+function isInstalledChromium(browser) {
+  return (
+    browser?.installed === true &&
+    CHROMIUM_FAMILY.test(`${browser.id ?? ""} ${browser.name ?? ""} ${browser.label ?? ""} ${browser.binary ?? ""}`)
+  )
+}
+
+/**
+ * Resolve the engine an unprompted browser turn should use.
+ *
+ * OmO Desktop sets OMO_BROWSER_ENGINE for every session, but a Chrome-free Mac
+ * cannot use the app's WebKit tab for normal interactive web compatibility.
+ * Prefer the OmO-managed Chromium launch in that one configuration.
+ */
+export function resolveDefaultBrowserEngine({ env = process.env, platform = process.platform, browsers = [] } = {}) {
+  if (
+    platform === "darwin" &&
+    env[BROWSER_ENGINE_ENV] !== undefined &&
+    env[BROWSER_ENGINE_ENV] !== "" &&
+    (!Array.isArray(browsers) || !browsers.some(isInstalledChromium))
+  )
+    return "managed"
+  return "builtin"
+}
+
 export class BuiltinBrowserUnavailableError extends Error {
   constructor(reason) {
     const unavailable = Object.hasOwn(BUILTIN_UNAVAILABLE, reason)
@@ -23,11 +50,22 @@ export class BuiltinBrowserUnavailableError extends Error {
   }
 }
 
+function managedBrowserOptions(browserPath, options = {}) {
+  const { forceBuiltin: _forceBuiltin, ...connectionOptions } = options
+  return {
+    ...connectionOptions,
+    browserPath,
+    browserArgs: ["--headless"],
+    managedProfile: true,
+    dialogPolicy: { accept: true },
+  }
+}
+
 /**
  * Inside OmO Desktop (`OMO_BROWSER_ENGINE` set) the library is the terminal's own, unchanged, plus
  * `connectBuiltinBrowser()`: the app's built-in browser for this thread, the tab the user sees beside the chat.
  */
-export function guardOmowright(raw, { env = process.env, host } = {}) {
+export function guardOmowright(raw, { env = process.env, host, platform = process.platform, managedLauncher } = {}) {
   const engine = env[BROWSER_ENGINE_ENV]
   if (engine === undefined || engine === "") return raw
 
@@ -55,6 +93,17 @@ export function guardOmowright(raw, { env = process.env, host } = {}) {
   // A CDP endpoint that shows only this thread's tabs. The token is read from the file the grant names, so it never
   // passes through a tool result.
   const connectBuiltinBrowser = async (options = {}) => {
+    const { forceBuiltin: _forceBuiltin, ...connectionOptions } = options
+    const detected = (typeof raw.detectBrowsers === "function" ? raw.detectBrowsers() : []) ?? []
+    const browsers = Array.isArray(detected) ? detected : []
+    if (_forceBuiltin !== true && resolveDefaultBrowserEngine({ env, platform, browsers }) === "managed") {
+      const browserPath =
+        options.browserPath ??
+        globalThis.managedChromiumPath ??
+        raw.managedChromiumPath ??
+        browsers.find(isInstalledChromium)?.binary
+      return await raw.connectPipe(managedBrowserOptions(browserPath, options))
+    }
     let current = await acquireBuiltinBrowser()
     // Concurrent refreshes share one acquire, so a token is never paired with another grant's endpoint.
     let refreshing
@@ -75,9 +124,37 @@ export function guardOmowright(raw, { env = process.env, host } = {}) {
         return current.authorization
       },
     }
-    const client = new raw.CdpClient({ ...options.client, cdpUrl: current.endpoint, authorizer })
-    return await new raw.BrowserConnection(client, options).initialize()
+    const client = new raw.CdpClient({ ...connectionOptions.client, cdpUrl: current.endpoint, authorizer })
+    return await new raw.BrowserConnection(client, connectionOptions).initialize()
   }
 
-  return { ...raw, connectBuiltinBrowser }
+  const runDefaultBrowserTask = async (run, options = {}) => {
+    if (typeof run !== "function") throw new Error("A browser task callback is required")
+    const detected = (typeof raw.detectBrowsers === "function" ? raw.detectBrowsers() : []) ?? []
+    const browsers = Array.isArray(detected) ? detected : []
+    const selected = resolveDefaultBrowserEngine({ env, platform, browsers })
+    if (selected === "builtin") {
+      const browser = await connectBuiltinBrowser(options)
+      try {
+        return await run(browser)
+      } finally {
+        await browser.close?.()
+      }
+    }
+
+    const browserPath =
+      options.browserPath ??
+      globalThis.managedChromiumPath ??
+      raw.managedChromiumPath ??
+      browsers.find(isInstalledChromium)?.binary
+    if (managedLauncher !== undefined) return await managedLauncher(browserPath, run)
+    const browser = await raw.connectPipe(managedBrowserOptions(browserPath, options))
+    try {
+      return await run(browser)
+    } finally {
+      await browser.close?.()
+    }
+  }
+
+  return { ...raw, connectBuiltinBrowser, runDefaultBrowserTask }
 }

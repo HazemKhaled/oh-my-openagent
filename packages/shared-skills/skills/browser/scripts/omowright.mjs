@@ -4,7 +4,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { withManagedChromium } from "./managed-chromium.mjs"
 import { guardOmowright } from "./browser-engine-guard.mjs"
 
-export { BuiltinBrowserUnavailableError, guardOmowright } from "./browser-engine-guard.mjs"
+export { BuiltinBrowserUnavailableError, guardOmowright, resolveDefaultBrowserEngine } from "./browser-engine-guard.mjs"
 
 const scriptDir = dirname(fileURLToPath(import.meta.url))
 const skillRoot = dirname(scriptDir)
@@ -49,7 +49,11 @@ export async function loadOmowright(env = process.env, host = kernelHost()) {
   if (process.platform === "darwin" && !raw.connectPipe?.supportsManagedProfile) {
     throw new Error("Update the staged omowright runtime for managed Chromium")
   }
-  const omowright = guardOmowright(raw, { env, host })
+  const omowright = guardOmowright(raw, {
+    env,
+    host,
+    managedLauncher: (browserPath, run) => withManagedChromium(raw.connectPipe, browserPath, run),
+  })
   return {
     entry,
     omowright,
