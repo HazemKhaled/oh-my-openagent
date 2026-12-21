@@ -4,7 +4,11 @@ import { describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { BuiltinBrowserUnavailableError, guardOmowright } from "./skills/browser/scripts/omowright.mjs"
+import {
+  BuiltinBrowserUnavailableError,
+  guardOmowright,
+  resolveDefaultBrowserEngine,
+} from "./skills/browser/scripts/omowright.mjs"
 
 type Json = Record<string, unknown>
 
@@ -92,6 +96,62 @@ describe("inside OmO Desktop the library is the terminal's, plus the app's built
       expect(host.log).toEqual([])
     })
   }
+})
+
+describe("default browser routing", () => {
+  test("#given a Chrome-free Mac with OMO_BROWSER_ENGINE set #when an unprompted browser turn starts #then managed Chromium is selected instead of WebKit", async () => {
+    const calls: Array<[string, unknown]> = []
+    const raw = {
+      ...fakeRaw(),
+      managedChromiumPath: "/opt/omo-managed-chromium",
+      detectBrowsers: () => [{ id: "webkit", name: "Safari", installed: true, binary: "/usr/bin/webkit" }],
+      connectPipe: async (options: unknown) => {
+        calls.push(["managed", options])
+        return { kind: "managed-chromium", close: async () => {} }
+      },
+      connectBuiltinBrowser: async () => {
+        calls.push(["builtin", undefined])
+        return { kind: "webkit", close: async () => {} }
+      },
+    }
+    const env = { OMO_BROWSER_ENGINE: "builtin" }
+
+    expect(resolveDefaultBrowserEngine({ env, platform: "darwin", browsers: raw.detectBrowsers() })).toBe("managed")
+
+    const library = guardOmowright(raw, { env, platform: "darwin" }) as typeof raw & {
+      runDefaultBrowserTask: (
+        run: (browser: unknown) => Promise<unknown>,
+        options?: Record<string, unknown>,
+      ) => Promise<unknown>
+    }
+    expect(await library.runDefaultBrowserTask(async (browser) => browser)).toMatchObject({ kind: "managed-chromium" })
+    expect(await library.connectBuiltinBrowser()).toMatchObject({ kind: "managed-chromium" })
+    await expect(library.connectBuiltinBrowser({ forceBuiltin: true })).rejects.toBeInstanceOf(
+      BuiltinBrowserUnavailableError,
+    )
+    expect(calls).toEqual([
+      ["managed", expect.objectContaining({ managedProfile: true, dialogPolicy: { accept: true } })],
+      [
+        "managed",
+        expect.objectContaining({
+          browserPath: "/opt/omo-managed-chromium",
+          browserArgs: ["--headless"],
+          managedProfile: true,
+          dialogPolicy: { accept: true },
+        }),
+      ],
+    ])
+  })
+
+  test("#given Chrome is installed on a Mac with OMO_BROWSER_ENGINE set #when an unprompted browser turn starts #then the built-in tab remains the default", () => {
+    expect(
+      resolveDefaultBrowserEngine({
+        env: { OMO_BROWSER_ENGINE: "builtin" },
+        platform: "darwin",
+        browsers: [{ id: "chrome", label: "Google Chrome", installed: true }],
+      }),
+    ).toBe("builtin")
+  })
 })
 
 describe("the app's built-in browser", () => {
