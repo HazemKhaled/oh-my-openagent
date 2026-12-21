@@ -50,6 +50,16 @@ export class BuiltinBrowserUnavailableError extends Error {
   }
 }
 
+function resolveManagedBrowserPath(raw, browsers, options = {}) {
+  return (
+    options.browserPath ??
+    globalThis.managedChromiumPath ??
+    raw.managedChromiumPath ??
+    (typeof raw.findBrowserBinary === "function" ? raw.findBrowserBinary() : undefined) ??
+    browsers.find(isInstalledChromium)?.binary
+  )
+}
+
 function managedBrowserOptions(browserPath, options = {}) {
   const { forceBuiltin: _forceBuiltin, ...connectionOptions } = options
   return {
@@ -97,11 +107,8 @@ export function guardOmowright(raw, { env = process.env, host, platform = proces
     const detected = (typeof raw.detectBrowsers === "function" ? raw.detectBrowsers() : []) ?? []
     const browsers = Array.isArray(detected) ? detected : []
     if (_forceBuiltin !== true && resolveDefaultBrowserEngine({ env, platform, browsers }) === "managed") {
-      const browserPath =
-        options.browserPath ??
-        globalThis.managedChromiumPath ??
-        raw.managedChromiumPath ??
-        browsers.find(isInstalledChromium)?.binary
+      const browserPath = resolveManagedBrowserPath(raw, browsers, options)
+      if (typeof browserPath !== "string" || browserPath.length === 0) throw new Error("No managed Chromium executable was found")
       return await raw.connectPipe(managedBrowserOptions(browserPath, options))
     }
     let current = await acquireBuiltinBrowser()
@@ -142,11 +149,8 @@ export function guardOmowright(raw, { env = process.env, host, platform = proces
       }
     }
 
-    const browserPath =
-      options.browserPath ??
-      globalThis.managedChromiumPath ??
-      raw.managedChromiumPath ??
-      browsers.find(isInstalledChromium)?.binary
+    const browserPath = resolveManagedBrowserPath(raw, browsers, options)
+    if (typeof browserPath !== "string" || browserPath.length === 0) throw new Error("No managed Chromium executable was found")
     if (managedLauncher !== undefined) return await managedLauncher(browserPath, run)
     const browser = await raw.connectPipe(managedBrowserOptions(browserPath, options))
     try {
