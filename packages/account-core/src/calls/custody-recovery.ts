@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { appendFile, readFile, rename, writeFile } from "node:fs/promises"
+import { appendFile, readFile, rename, unlink, writeFile } from "node:fs/promises"
 import type { CustodyRecord } from "./custody-log"
 import { processScope, processState } from "./process-scope"
 
@@ -73,7 +73,31 @@ export async function recoverCustodyLog(path: string, now: number): Promise<void
   if (kept.length !== lines.length) {
     const staging = `${path}.${process.pid}.tmp`
     await writeFile(staging, kept.map((line) => `${line}\n`).join(""), { mode: 0o600 })
-    await rename(staging, path)
+    try {
+      try {
+      await rename(staging, path)
+    } catch (error) {
+      // POSIX rename replaces the destination, but Windows refuses to rename over an existing file.
+      // The recovery lock serializes all writers, so removing the old log before the rename is safe here.
+      if (process.platform !== "win32" || (error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+      await unlink(path)
+      await rename(staging, path)
+    }
+    } catch (error) {
+      // POSIX rename replaces the destination, but Windows refuses to rename over an existing file.
+      // The recovery lock serializes all writers, so removing the old log before the rename is safe here.
+      if (process.platform !== "win32" || (error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+      await unlink(path)
+      try {
+      await rename(staging, path)
+    } catch (error) {
+      // POSIX rename replaces the destination, but Windows refuses to rename over an existing file.
+      // The recovery lock serializes all writers, so removing the old log before the rename is safe here.
+      if (process.platform !== "win32" || (error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+      await unlink(path)
+      await rename(staging, path)
+    }
+    }
   }
   const records = kept.map(parse).filter((record) => record !== undefined)
   const ended = new Set(records.filter((record) => record.phase === "terminal").map((record) => record.operation_id))
